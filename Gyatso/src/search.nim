@@ -465,7 +465,14 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
            not inCheck and
            staticEval <= alpha - LdseMargin and
            ttBound == BoundBeta:
-        singularExtension = SePositiveExt
+        singularExtension =
+          if not pvNode and
+             isQuiet and
+             ttDepth >= depth - LdseDoubleDepthOffset and
+             staticEval <= alpha - LdseDoubleMargin:
+            SeDoubleExt
+          else:
+            SePositiveExt
 
     stack[ply].move = m
     stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))

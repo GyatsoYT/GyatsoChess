@@ -37,6 +37,8 @@ const
   # Low-depth singular extension
   LdseMaxDepth* = 7
   LdseMargin* = 30
+  LdseDoubleMargin* = 45
+  LdseDoubleDepthOffset* = 3
   # Negative Extension
   SeNegativeExtTtBeta* = 2
   SeRecaptureExt* = 1
