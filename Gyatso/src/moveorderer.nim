@@ -215,14 +215,14 @@ proc initMovePicker*(picker: var MovePicker, b: ptr Board,
   picker.badCur         = 0
   picker.quietMoves.len = 0
   picker.quietCur       = 0
-  picker.skipQuietsMark = false
+  picker.skipQuietsMark = isQSearch and not inCheck
   picker.isQSearch      = isQSearch
   picker.inCheck        = inCheck
 
 proc skipQuiets*(picker: var MovePicker) {.inline.} =
   picker.skipQuietsMark = true
   if picker.stage == StageQuiets:
-    picker.stage = StageBadNoisies
+    picker.stage = if picker.isQSearch: StageDone else: StageBadNoisies
 
 proc next*(picker: var MovePicker): Move {.inline.} =
   let b = picker.board
@@ -256,14 +256,14 @@ proc next*(picker: var MovePicker): Move {.inline.} =
             picker.badScores[picker.badCount] = picker.noisyScores[picker.noisyCur - 1]
             inc picker.badCount
 
-      if picker.isQSearch:
-        picker.stage = if picker.inCheck: StageBadNoisies else: StageDone
+      if picker.isQSearch and picker.skipQuietsMark:
+        picker.stage = StageDone
       else:
         picker.stage = StageGenQuiets
 
     of StageGenQuiets:
       if picker.skipQuietsMark:
-        picker.stage = StageBadNoisies
+        picker.stage = if picker.isQSearch: StageDone else: StageBadNoisies
       else:
         generateQuiets(b[], picker.quietMoves)
         scoreQuiets(b[], picker.quietMoves, picker.quietScores, picker.ply,
@@ -274,7 +274,7 @@ proc next*(picker: var MovePicker): Move {.inline.} =
 
     of StageQuiets:
       if picker.skipQuietsMark:
-        picker.stage = StageBadNoisies
+        picker.stage = if picker.isQSearch: StageDone else: StageBadNoisies
         continue
 
       while picker.quietCur < picker.quietMoves.len:
@@ -287,6 +287,10 @@ proc next*(picker: var MovePicker): Move {.inline.} =
       picker.stage = StageBadNoisies
 
     of StageBadNoisies:
+      if picker.isQSearch and picker.skipQuietsMark:
+        picker.stage = StageDone
+        continue
+
       while picker.badCur < picker.badCount:
         let m = picker.badMoves[picker.badCur]
         inc picker.badCur

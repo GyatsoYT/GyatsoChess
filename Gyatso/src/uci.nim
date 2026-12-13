@@ -11,6 +11,7 @@ import bench
 import threads
 import searchparams
 import genfens
+import threatinputs
 
 const moSeqCst = moSequentiallyConsistent
 
@@ -295,6 +296,28 @@ proc handlePerft(args: string, b: var Board) =
     return
   perftBenchmark(b, depth)
 
+proc handleDumpThreats(fen: string) =
+  let text = fen.strip()
+  if text.len == 0:
+    reply "Usage: dumpthreats <fen>"
+    return
+  let board = parseFen(text)
+  let position = snapshotThreatPosition(board)
+  for perspective in [White, Black]:
+    var features {.noinit.}: array[ThreatBufferSize, uint32]
+    let count = collectRefreshThreats(position, perspective, features)
+    for i in 1..<count:
+      let value = features[i]
+      var j = i
+      while j > 0 and features[j - 1] > value:
+        features[j] = features[j - 1]
+        dec j
+      features[j] = value
+    var line = "info string threats " & (if perspective == White: "white" else: "black")
+    for i in 0..<count:
+      line.add(" " & $(features[i] div uint32(ThreatBufferSize)))
+    reply line
+
 proc stopSearch() =
   gThreadPool.stopFlag.store(true, moRelease)
 
@@ -385,6 +408,12 @@ proc runUciLoop*() =
 
       elif line == "perft":
         reply "Usage: perft <depth>"
+
+      elif line.startsWith("dumpthreats "):
+        handleDumpThreats(line["dumpthreats ".len..^1])
+
+      elif line == "dumpthreats":
+        reply "Usage: dumpthreats <fen>"
 
       elif line == "bench":
         stopSearch()

@@ -1,9 +1,11 @@
-import coretypes
+import coretypes, bitboard, threatinputs
 
 const
   ALIGNMENT* = 64
-  FT_IN*     = 768   
-  HL*        = 1024  
+  InputBuckets* = 16
+  FtPerBucket* = 768
+  FT_IN*     = FtPerBucket * InputBuckets
+  HL*        = 384
   L2_SIZE*   = 16
   L3_SIZE*   = 32
   PAIR_COUNT* = HL div 2
@@ -11,6 +13,16 @@ const
   QB*        = 64    
   EVAL_SCALE* = 400
   EvalCacheSize* = 131072
+
+  KingBucketLayout*: array[32, uint8] = [
+    0'u8, 1, 2, 3,
+    4, 5, 6, 7,
+    8, 9, 10, 11,
+    8, 9, 10, 11,
+    12, 12, 13, 13,
+    12, 12, 13, 13,
+    14, 14, 15, 15,
+    14, 14, 15, 15]
 
 const IsaName* =
   when defined(avx512vnni): "avx512+vnni"
@@ -28,8 +40,13 @@ type
   Accumulator* = object
     data* {.align(ALIGNMENT).}: array[HL, int16]
 
+  FinnyEntry* = object
+    acc*: Accumulator
+    pieces*: array[12, Bitboard]
+
   NNUENetwork* = object
     ftWeight* {.align(ALIGNMENT).}: array[FT_IN, array[HL, int16]]
+    threatWeight* {.align(ALIGNMENT).}: array[ThreatInputs, array[HL, int8]]
     ftBias*   {.align(ALIGNMENT).}: array[HL, int16]
     l1Weight* {.align(ALIGNMENT).}: array[HL div 4, array[L2_SIZE, array[4, int8]]]
     l1Bias* {.align(ALIGNMENT).}: array[L2_SIZE, int32]
@@ -62,6 +79,10 @@ type
     ## refresh; resolved no later than the next push from that ply).
     accFlags*: array[Color, array[MaxPly + 1, uint8]]
     delta*: array[Color, array[MaxPly + 1, AccumulatorDelta]]
+    threatAcc*: array[Color, array[MaxPly + 1, Accumulator]]
+    threatFlags*: array[Color, array[MaxPly + 1, uint8]]
+    threatPosition*: array[MaxPly + 1, ThreatPosition]
+    finny*: array[Color, array[InputBuckets, array[2, FinnyEntry]]]
     ## Per-thread cache of final evaluations keyed by full Zobrist hash.
     ## NNUE output depends only on piece placement and side to move, both
     ## covered by the hash, so a key match reproduces the exact same score.

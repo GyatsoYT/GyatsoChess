@@ -110,25 +110,31 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     return system.int((info.nodes mod 5)) - 2
 
   let inCheckQ = not b.checkers.isEmpty
-  let rawQEval = evaluate(b, nnue[])
-  let standPat = if inCheckQ: rawQEval
-                 else: clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
-                     MateThreshold - 1)
-  var bestScore = standPat
+  var bestScore = -MateValue + ply
+  var curAlpha = alpha
+  if not inCheckQ:
+    let rawQEval = evaluate(b, nnue[])
+    let standPat = clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
+                         MateThreshold - 1)
+    bestScore = standPat
+    if standPat >= beta:
+      return standPat
+    curAlpha = max(alpha, standPat)
 
-  if standPat >= beta:
-    return standPat
-
-  var curAlpha = max(alpha, standPat)
-
-  let prevPiece = if ply > 0: system.int(stack[ply - 1].piece) else: -1
-  let prevToSq = if ply > 0: stack[ply - 1].move.histToSq.int else: -1
+  let prevPiece = if ply > 0 and stack[ply - 1].move != NullMove:
+                    system.int(stack[ply - 1].piece)
+                  else: -1
+  let prevToSq  = if ply > 0 and stack[ply - 1].move != NullMove:
+                    stack[ply - 1].move.histToSq.int
+                  else: -1
 
   var picker {.noinit.}: MovePicker
   initMovePicker(picker,
     addr b, NullMove, ply, prevPiece, prevToSq,
     -1, -1,
     inCheck = inCheckQ, isQSearch = true)
+
+  var movesSearched = 0
 
   while true:
     let m = picker.next()
@@ -139,6 +145,10 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     # as ttMove, so no other stage yields promotions.)
     if not inCheckQ and m.isPromotion() and picker.stage == StageBadNoisies:
       continue
+
+    inc movesSearched
+    stack[ply].move = m
+    stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))
 
     nnuePush(b, m, nnue[])
     b.makeMove(m)
@@ -151,12 +161,18 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     if info.stopFlag != nil and info.stopFlag[].load(moAcquire):
       return 0
 
+    if inCheckQ and score >= -MateThreshold:
+      picker.skipQuiets()
+
     if score > bestScore:
       bestScore = score
       if score >= beta:
         return bestScore
       if score > curAlpha:
         curAlpha = score
+
+  if inCheckQ and movesSearched == 0:
+    return -MateValue + ply
 
   return bestScore
 
@@ -227,6 +243,10 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
   if depth >= IirMinDepth and ttMove == NullMove and not inCheck and
       not isSingularSearch:
     dec depth
+
+  if depth >= IirShallowTtMinDepth and not inCheck and not isSingularSearch and
+      hasTT and ttDepth < depth - IirShallowTtMargin:
+    depth -= IirShallowTtReductionNum
 
   if depth <= 0:
     return qSearch(b, alpha, beta, ply, info, stack)
@@ -406,41 +426,53 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     var singularExtension = 0
     if movesSearched == 0 and
        not isSingularSearch and
-       depth >= SeMinDepth and
        ply > 0 and
        hasTT and
        ttMove != NullMove and
-       m == ttMove and
-       ttDepth >= depth - SeDepthOffset and
-       ttBound != BoundAlpha and
-       abs(ttScore) < MateThreshold:
+       m == ttMove:
 
-      let sBeta = ttScore - SeMarginConst - SeMarginScale * depth
-      let sAlpha = sBeta - 1
-      let sDepth = (depth - SeDepthSub) div SeDepthDiv
+      if depth >= SeMinDepth and
+         ttDepth >= depth - SeDepthOffset and
+         ttBound != BoundAlpha and
+         abs(ttScore) < MateThreshold:
+        let sBeta = ttScore - SeMarginConst - SeMarginScale * depth
+        let sAlpha = sBeta - 1
+        let sDepth = (depth - SeDepthSub) div SeDepthDiv
 
-      let singularScore = negamax[false](b, sDepth, sAlpha, sBeta, ply, info, stack,
-                                         cutnode = cutnode, skipNullMove = true,
-                                         excludedMove = ttMove)
-      info.pvLen[ply] = 0
+        let singularScore = negamax[false](b, sDepth, sAlpha, sBeta, ply, info, stack,
+                                           cutnode = cutnode, skipNullMove = true,
+                                           excludedMove = ttMove)
+        info.pvLen[ply] = 0
 
-      if stopFlag != nil and stopFlag[].load(moAcquire):
-        return 0
+        if stopFlag != nil and stopFlag[].load(moAcquire):
+          return 0
 
-      if singularScore < sBeta:
-        if not pvNode and singularScore < sBeta - SeDoubleMargin:
-          singularExtension = SeDoubleExt
-        else:
-          singularExtension = SePositiveExt
-      elif singularScore >= beta:
-        return intLerp[100](singularScore, beta, SeMultiCutLerp)
-      elif ttScore >= beta:
-        singularExtension = -SeNegativeExtTtBeta
+        if singularScore < sBeta:
+          if not pvNode and singularScore < sBeta - SeDoubleMargin:
+            singularExtension = SeDoubleExt
+          else:
+            singularExtension = SePositiveExt
+        elif singularScore >= beta:
+          return intLerp[100](singularScore, beta, SeMultiCutLerp)
+        elif ttScore >= beta:
+          singularExtension = -SeNegativeExtTtBeta
 
-      # Recapture extension
-      if singularExtension > 0 and prevToSq >= 0 and
-          histToSqInt == prevToSq:
-        singularExtension = min(singularExtension + SeRecaptureExt, SeRecaptureCap)
+        # Recapture extension
+        if singularExtension > 0 and prevToSq >= 0 and
+            histToSqInt == prevToSq:
+          singularExtension = min(singularExtension + SeRecaptureExt, SeRecaptureCap)
+      elif depth <= LdseMaxDepth and
+           not inCheck and
+           staticEval <= alpha - LdseMargin and
+           ttBound == BoundBeta:
+        singularExtension =
+          if not pvNode and
+             isQuiet and
+             ttDepth >= depth - LdseDoubleDepthOffset and
+             staticEval <= alpha - LdseDoubleMargin:
+            SeDoubleExt
+          else:
+            SePositiveExt
 
     stack[ply].move = m
     stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))
@@ -626,28 +658,6 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
 
   let bound = if bestScore > alpha: BoundExact else: BoundAlpha
   if not isSingularSearch:
-    if bestMove != NullMove and isQuietMove(b, bestMove):
-      let bonus = getBonus(depth)
-      let malus = -bonus
-      updateHistory(b, bestMove, bonus)
-      if prevPiece >= 0:
-        let bmPiece = ord(b.mailbox[bestMove.fromSq.int])
-        let bmToSq = bestMove.histToSq.int
-        updateContHist(prevPiece, prevToSq, bmPiece, bmToSq, bonus)
-        if prev2Piece >= 0:
-          updateContHist2(prev2Piece, prev2ToSq, bmPiece, bmToSq, bonus)
-        for i in 0 ..< triedQuietsLen:
-          if triedQuiets[i] != bestMove:
-            updateHistory(b, triedQuiets[i], malus)
-            let tPiece = ord(b.mailbox[triedQuiets[i].fromSq.int])
-            updateContHist(prevPiece, prevToSq, tPiece, triedQuiets[i].histToSq.int, malus)
-            if prev2Piece >= 0:
-              updateContHist2(prev2Piece, prev2ToSq, tPiece, triedQuiets[
-                  i].histToSq.int, malus)
-      else:
-        for i in 0 ..< triedQuietsLen:
-          if triedQuiets[i] != bestMove:
-            updateHistory(b, triedQuiets[i], malus)
     let evalToStore2 = if stack[ply].rawEval == Unknown: NoEval else: int16(
         stack[ply].rawEval)
     storeTT(hashVal, bestMove, bestScore.int16, depth.int8, bound, ply, evalToStore2, wasPV)

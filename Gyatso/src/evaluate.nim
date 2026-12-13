@@ -3,8 +3,11 @@ import bitboard
 import board
 import nnuetypes
 import nnue
+import threatinputs
+import hugepage
 
-var gNetwork*: NNUENetwork
+var gNetwork*: ptr NNUENetwork
+var gNetworkRaw: pointer
 
 const
   MaterialScaleQuant*  = 16384
@@ -16,7 +19,17 @@ const
                     2 * MaterialScaleQueen
 
 proc initNNUE*() =
-  gNetwork = loadNetworkFromEmbedded()
+  initThreatIndex()
+  let bytes = sizeof(NNUENetwork)
+  gNetworkRaw = osAlloc(bytes)
+  if gNetworkRaw == nil:
+    gNetworkRaw = allocShared0(bytes + ALIGNMENT - 1)
+  if gNetworkRaw == nil:
+    raise newException(IOError, "Cannot allocate NNUE network memory")
+  let aligned = (cast[uint](gNetworkRaw) + uint(ALIGNMENT - 1)) and
+                not uint(ALIGNMENT - 1)
+  gNetwork = cast[ptr NNUENetwork](aligned)
+  gNetwork.loadNetworkFromEmbedded()
 
 func materialScale(b: Board): system.int {.inline.} =
   let knights = system.int((b.byPiece[Knight.ord] or b.byPiece[Knight.ord + 6]).popcount())
@@ -27,13 +40,13 @@ func materialScale(b: Board): system.int {.inline.} =
     rooks * MaterialScaleRook + queens * MaterialScaleQueen +
     (MaterialScaleQuant - MaterialScaleStart)
 
-proc evaluate*(b: Board, state: var NNUEState): int {.inline.} =
+proc evaluate*(b: Board, state: var NNUEState): int {.inline, gcsafe.} =
   const KeyMask = not 0xFFFF'u64
   let key = cast[uint64](b.hash)
   let entry = addr state.evalCache[key and system.uint64(EvalCacheSize - 1)]
   if ((entry[] xor key) and KeyMask) == 0:
     return system.int(cast[int16](uint16(entry[] and 0xFFFF'u64)))
-  result = nnueEvaluate(addr gNetwork, b, state)
+  result = nnueEvaluate(gNetwork, b, state)
   result = (result * b.materialScale()) div MaterialScaleQuant
   if result > MateThreshold:
     result = MateThreshold
@@ -48,10 +61,10 @@ proc prefetchEvalCache*(state: var NNUEState, key: uint64) {.inline.} =
   evalCachePrefetch(addr state.evalCache[key and system.uint64(EvalCacheSize - 1)])
 
 proc refreshNNUE*(b: Board, state: var NNUEState) {.inline.} =
-  refreshState(addr gNetwork, b, state)
+  refreshState(gNetwork, b, state)
 
 proc nnuePush*(b: Board, m: Move, state: var NNUEState) {.inline.} =
-  pushAccumulator(addr gNetwork, b, m, state)
+  pushAccumulator(gNetwork, b, m, state)
 
 proc nnuePop*(state: var NNUEState) {.inline.} =
   popAccumulator(state)
@@ -63,4 +76,4 @@ proc nnuePopNull*(state: var NNUEState) {.inline.} =
   popNullMove(state)
 
 proc verifyEval*(b: Board, state: var NNUEState) {.inline.} =
-  verifyNNUE(addr gNetwork, b, state)
+  verifyNNUE(gNetwork, b, state)
