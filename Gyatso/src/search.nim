@@ -111,11 +111,15 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     return system.int((info.nodes mod 5)) - 2
 
   let inCheckQ = not b.checkers.isEmpty
+  let hashVal = cast[system.uint64](b.hash)
   var bestScore = -MateValue + ply
+  var bestMove = NullMove
   var curAlpha = alpha
+  var rawEval = NoEval
   var futility = -Infinity
   if not inCheckQ:
     let rawQEval = evaluate(b, nnue[])
+    rawEval = int16(rawQEval)
     let standPat = clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
                          MateThreshold - 1)
     bestScore = standPat
@@ -123,6 +127,19 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
       return standPat
     curAlpha = max(alpha, standPat)
     futility = min(standPat + QsFpMargin, MateThreshold - 1)
+
+  # TT probe
+  var ttMove = NullMove
+  var ttScore = 0
+  var ttDepth = 0
+  var ttBound = 0'u8
+  var ttEval = NoEval
+  var ttPv = false
+  if probeTT(hashVal, ply, ttMove, ttScore, ttDepth, ttBound, ttEval, ttPv):
+    if ttBound == BoundExact or
+       (ttBound == BoundBeta and ttScore >= beta) or
+       (ttBound == BoundAlpha and ttScore <= curAlpha):
+      return ttScore
 
   let prevPiece = if ply > 0 and stack[ply - 1].move != NullMove:
                     system.int(stack[ply - 1].piece)
@@ -161,6 +178,7 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     stack[ply].move = m
     stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))
 
+    prefetchTT(b.keyAfter(m))
     nnuePush(b, m, nnue[])
     b.makeMove(m)
     prefetchEvalCache(nnue[], cast[system.uint64](b.hash))
@@ -177,14 +195,17 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
 
     if score > bestScore:
       bestScore = score
+      bestMove = m
       if score >= beta:
-        return bestScore
+        break
       if score > curAlpha:
         curAlpha = score
 
   if inCheckQ and movesSearched == 0:
     return -MateValue + ply
 
+  let bound = if bestScore >= beta: BoundBeta else: BoundAlpha
+  storeTT(hashVal, bestMove, bestScore.int16, 0'i8, bound, ply, rawEval, ttPv)
   return bestScore
 
 proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
@@ -251,12 +272,12 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
 
   # Internal Iterative Reduction (IIR)
   var depth = depth
-  if depth >= IirMinDepth and ttMove == NullMove and not inCheck and
+  if depth >= IirMinDepth and (ttMove == NullMove or ttDepth == 0) and not inCheck and
       not isSingularSearch:
     dec depth
 
   if depth >= IirShallowTtMinDepth and not inCheck and not isSingularSearch and
-      hasTT and ttDepth < depth - IirShallowTtMargin:
+      hasTT and ttDepth > 0 and ttDepth < depth - IirShallowTtMargin:
     depth -= IirShallowTtReductionNum
 
   if depth <= 0:
@@ -317,6 +338,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       return staticEval - rfpMargin
 
   let ttWinningCapture = hasTT and
+                         ttDepth > 0 and
                          ttBound == BoundBeta and
                          ttMove != NullMove and
                          isCapture(b, ttMove) and
@@ -541,6 +563,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
             histToSqInt == prevToSq:
           singularExtension = min(singularExtension + SeRecaptureExt, SeRecaptureCap)
       elif depth <= LdseMaxDepth and
+           ttDepth > 0 and
            not inCheck and
            staticEval <= alpha - LdseMargin and
            ttBound == BoundBeta:
@@ -599,7 +622,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
           inc reduction
 
         # TT-move reduction
-        if hasTT and ttMove != NullMove and ttBound != BoundAlpha:
+        if hasTT and ttDepth > 0 and ttMove != NullMove and ttBound != BoundAlpha:
           inc reduction
 
         # History-based LMR adjustment
