@@ -21,8 +21,8 @@ func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, pe
              (colorIdx * 6 + ptIdx) * 64 + sqIdx
 
 const
-    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_16IBx16x32.bin")
-    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_16IBx16x32.perm")
+    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_16IBx16x32Reloaded.bin")
+    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_16IBx16x32Reloaded.perm")
     NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 + HL * L2_SIZE +
                      L2_SIZE * 4 + L2_SIZE * L3_SIZE * 4 +
                      L3_SIZE * 4 + L3_SIZE * 4 + 4
