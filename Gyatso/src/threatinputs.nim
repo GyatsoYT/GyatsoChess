@@ -196,7 +196,7 @@ proc collectRefreshThreats*(position: ThreatPosition, perspective: Color,
         if index != InvalidThreat:
           doAssert result < output.len,
             "Threat feature count exceeds the 384-entry per-perspective buffer"
-          output[result] = uint32(index) * uint32(ThreatBufferSize)
+          output[result] = uint32(index)
           inc result
 
 proc appendThreat(list: var ThreatList,
@@ -208,8 +208,7 @@ proc appendThreat(list: var ThreatList,
     if index != InvalidThreat:
       assert list.count[perspective] < ThreatDeltaCapacity,
         "Threat move delta exceeds the 128-entry per-perspective buffer"
-      list.indices[perspective][list.count[perspective]] =
-        uint32(index) * uint32(ThreatBufferSize)
+      list.indices[perspective][list.count[perspective]] = uint32(index)
       inc list.count[perspective]
 
 proc processChangedThreatSquares(position: ThreatPosition,
