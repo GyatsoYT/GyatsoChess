@@ -5,7 +5,7 @@ const
   InputBuckets* = 16
   FtPerBucket* = 768
   FT_IN*     = FtPerBucket * InputBuckets
-  HL*        = 384
+  HL*        = 512
   L2_SIZE*   = 16
   L3_SIZE*   = 32
   PAIR_COUNT* = HL div 2

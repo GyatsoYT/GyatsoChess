@@ -114,6 +114,7 @@ type MovePicker* = object
   skipQuietsMark*: bool
   isQSearch*:      bool
   inCheck*:        bool
+  seeThreshold*:   int
 
 func isTTMoveLegal(b: Board, m: Move): bool {.inline.} =
   if m == NullMove: return false
@@ -198,7 +199,8 @@ proc initMovePicker*(picker: var MovePicker, b: ptr Board,
                      ttMove: Move,
                      ply, prevPiece, prevToSq,
                      prev2Piece, prev2ToSq: int,
-                     inCheck, isQSearch: bool) {.inline.} =
+                     inCheck, isQSearch: bool,
+                     seeThreshold: int = 0) {.inline.} =
   # Search reads threats/pins for every move it gets from the picker.
   b[].ensureAttackState()
   picker.board          = b
@@ -218,6 +220,7 @@ proc initMovePicker*(picker: var MovePicker, b: ptr Board,
   picker.skipQuietsMark = isQSearch and not inCheck
   picker.isQSearch      = isQSearch
   picker.inCheck        = inCheck
+  picker.seeThreshold   = seeThreshold
 
 proc skipQuiets*(picker: var MovePicker) {.inline.} =
   picker.skipQuietsMark = true
@@ -248,13 +251,18 @@ proc next*(picker: var MovePicker): Move {.inline.} =
                          picker.noisyCur, picker.noisyMoves.len)
         inc picker.noisyCur
         if m == picker.ttMove: continue
-        if see(b[], m, 0):
+        if see(b[], m, picker.seeThreshold):
           return m
         else:
           if picker.badCount < 64:
             picker.badMoves[picker.badCount]  = m
             picker.badScores[picker.badCount] = picker.noisyScores[picker.noisyCur - 1]
             inc picker.badCount
+
+      if picker.isQSearch and picker.skipQuietsMark:
+        picker.stage = StageDone
+      else:
+        picker.stage = StageGenQuiets
 
       if picker.isQSearch and picker.skipQuietsMark:
         picker.stage = StageDone

@@ -15,9 +15,23 @@ const
   # TT-PV adjustments
   TtPvRfpMargin* = 25
   TtPvLmrReduction* = 1
+  # LMR hindsight
+  LmrHindsightMinReduction* = 3
+  LmrHindsightEvalMargin* = 0
+  HindsightReduceMinReduction* = 1
+  HindsightReduceMinDepth* = 2
+  HindsightReduceEvalMargin* = 96
   FpDepth* = 8
   FpMarginConst* = 75
   FpMarginScale* = 75
+  QsFpMargin* = 150
+  # ProbCut
+  PcMinDepth* = 5
+  PcBetaMargin* = 256
+  PcImprovingMargin* = 64
+  PcTtDepthOffset* = 3
+  PcSearchDepthSub* = 4
+  PcStoreDepthSub* = 3
   # Internal Iterative Reduction
   IirMinDepth* = 4
   IirShallowTtMinDepth* = 8

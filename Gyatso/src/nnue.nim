@@ -4,6 +4,9 @@ import simd
 when defined(nnueStats):
     import std/atomics
 
+const RefreshTileRegs = if HL mod (12 * CHUNK_SIZE) == 0: 12 else: 8
+static: doAssert HL mod (RefreshTileRegs * CHUNK_SIZE) == 0
+
 func kingBucket*(perspective: Color, kingSq: Square): int {.inline.} =
     var rel = kingSq.int
     if perspective == Black: rel = rel xor 56
@@ -21,8 +24,8 @@ func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, pe
              (colorIdx * 6 + ptIdx) * 64 + sqIdx
 
 const
-    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_16IBx16x32.bin")
-    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_16IBx16x32.perm")
+    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet512TI_16IBx16x32.bin")
+    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet512TI_16IBx16x32.perm")
     NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 + HL * L2_SIZE +
                      L2_SIZE * 4 + L2_SIZE * L3_SIZE * 4 +
                      L3_SIZE * 4 + L3_SIZE * 4 + 4
@@ -51,8 +54,8 @@ static:
     doAssert ThreatInputs == 60144
     doAssert InputBuckets == 16
     doAssert FT_IN == 12288
-    doAssert NNUE_RAW_BYTES == 32541764
-    doAssert NNUE_FILE_BYTES == 32541824
+    doAssert NNUE_RAW_BYTES == 43388228
+    doAssert NNUE_FILE_BYTES == 43388288
 
 proc readPairwisePermutation(): array[PAIR_COUNT, int] =
     let values = NNUE_PAIRWISE_PERMUTATION.splitWhitespace()
@@ -316,7 +319,7 @@ proc refreshAccumulatorScratch*(net: ptr NNUENetwork, board: Board, acc: var Acc
             for o in 0..<HL:
                 acc.data[o] += net.ftWeight[f][o]
     else:
-        const TileRegs = 12
+        const TileRegs = RefreshTileRegs
         const TileSize = TileRegs * CHUNK_SIZE
         var base = 0
         while base < HL:
@@ -381,7 +384,7 @@ proc refreshAccumulatorCached*(net: ptr NNUENetwork, board: Board,
                 entry.acc.data[o] -= net.ftWeight[f][o]
         dest.data = entry.acc.data
     else:
-        const TileRegs = 12
+        const TileRegs = RefreshTileRegs
         const TileSize = TileRegs * CHUNK_SIZE
         var base = 0
         while base < HL:
@@ -413,7 +416,7 @@ proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
     let weights = cast[ptr UncheckedArray[int8]](addr net.threatWeight[0][0])
     const TileRegs =
         when defined(avx512): HL div CHUNK_SIZE
-        elif defined(avx2): 12
+        elif defined(avx2): RefreshTileRegs
         elif defined(neon): 16
         else: 4
     const TileSize = TileRegs * CHUNK_SIZE
@@ -425,11 +428,11 @@ proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
             for r in 0..<TileRegs:
                 values[r] = prev.data[offset + r]
             for i in 0..<addCount:
-                let rowOffset = system.int(adds[i]) + offset
+                let rowOffset = system.int(adds[i]) * HL + offset
                 for r in 0..<TileRegs:
                     values[r] = values[r] +% int16(weights[rowOffset + r])
             for i in 0..<subCount:
-                let rowOffset = system.int(subs[i]) + offset
+                let rowOffset = system.int(subs[i]) * HL + offset
                 for r in 0..<TileRegs:
                     values[r] = values[r] -% int16(weights[rowOffset + r])
             for r in 0..<TileRegs:
@@ -443,7 +446,7 @@ proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
             for r in 0..<TileRegs:
                 regs[r] = vecLoad(addr prev.data[base + r * CHUNK_SIZE])
             for i in 0..<addCount:
-                let rowOffset = system.int(adds[i])
+                let rowOffset = system.int(adds[i]) * HL
                 for r in countup(0, TileRegs - 2, 2):
                     when defined(neon) and (defined(arm64) or defined(aarch64)):
                         let w = neonLoadS8x16(
@@ -456,7 +459,7 @@ proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
                         regs[r] = vecAdd16(regs[r], w0)
                         regs[r + 1] = vecAdd16(regs[r + 1], w1)
             for i in 0..<subCount:
-                let rowOffset = system.int(subs[i])
+                let rowOffset = system.int(subs[i]) * HL
                 for r in countup(0, TileRegs - 2, 2):
                     when defined(neon) and (defined(arm64) or defined(aarch64)):
                         let w = neonLoadS8x16(
