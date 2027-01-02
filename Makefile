@@ -19,6 +19,7 @@ else
     LD_LLD      := -fuse-ld=lld
 endif
 
+ifndef ARCH_DEFS
 HOST_CPU_MACROS := $(shell echo | $(NIM_CC) -march=native -dM -E -x c - 2>&1)
 ARCH_DEFS :=
 ISA_CFLAGS :=
@@ -49,6 +50,7 @@ endif
 ifneq ($(findstring __BMI2__,$(HOST_CPU_MACROS)),)
     ARCH_DEFS += -d:bmi2
     ISA_CFLAGS += -mbmi2
+endif
 endif
 
 NIM_FLAGS = \
@@ -114,8 +116,8 @@ datagen-stats: check-deps
 
 clean:
 	@echo "[Makefile] Cleaning ..."
-	rm -f "$(EXE)" "$(EXE).exe"
-	rm -rf nimcache
+	rm -f "$(EXE)" "$(EXE).exe" "$(DATAGEN)" "$(DATAGEN).exe"
+	rm -rf nimcache "$(PGO_DIR)"
 
 help:
 	@echo "Usage:"

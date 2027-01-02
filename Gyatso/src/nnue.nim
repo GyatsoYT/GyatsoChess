@@ -503,7 +503,7 @@ proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc,
               stmThreat, nstmThreat: var Accumulator): int {.inline.} =
     var pairwise {.noinit.}: array[HL, uint8]
     var l1Sums {.noinit.}: array[L2_SIZE, int32]
-    when defined(avx512) or defined(avx2) or defined(neon) or defined(arm64) or defined(aarch64):
+    when defined(avx512) or defined(avx2) or defined(arm64) or defined(aarch64):
         var blocks {.noinit.}: array[HL div 4 + 8, uint16]
         let nnzCount = simd.gyatsoPairwiseNnz(addr stmAcc.data[0], addr nstmAcc.data[0],
             addr stmThreat.data[0], addr nstmThreat.data[0], addr pairwise[0], addr blocks[0],

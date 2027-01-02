@@ -35,7 +35,7 @@ goto MENU
 :NORMAL
 echo.
 echo === Normal Build ===
-nim c -d:release -d:danger -d:simd %AVX_FLAGS% --cc:clang --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto -fno-plt" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native -o:Gyatso.exe Gyatso/src/main.nim
+nim c -d:release -d:danger -d:simd %AVX_FLAGS% --cc:clang --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native -o:Gyatso.exe Gyatso/src/main.nim
 echo.
 echo Compilation finished.
 pause
@@ -47,7 +47,7 @@ echo === PGO Build Pipeline ===
 echo.
 echo [Stage 1] Instrumenting...
 rem Build with profile generation
-nim c --cc:clang -d:release -d:danger -d:simd %AVX_FLAGS% --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto -fno-plt" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native --passC:-fprofile-generate --passL:-fprofile-generate -o:Gyatso.exe Gyatso/src/main.nim
+nim c --cc:clang -d:release -d:danger -d:simd %AVX_FLAGS% --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native --passC:-fprofile-generate --passL:-fprofile-generate -o:Gyatso.exe Gyatso/src/main.nim
 if errorlevel 1 goto ERROR
 
 echo.
@@ -113,7 +113,7 @@ if errorlevel 1 goto ERROR
 
 echo.
 echo [Stage 5] Final Optimized Build...
-nim c --cc:clang -d:release -d:danger -d:simd %AVX_FLAGS% --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto -fno-plt" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native --passC:"-fprofile-use -fprofile-correction" --passL:-fprofile-use -o:Gyatso.exe Gyatso/src/main.nim
+nim c --cc:clang -d:release -d:danger -d:simd %AVX_FLAGS% --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native --passC:"-fprofile-use=default.profdata" --passL:-fprofile-use=default.profdata -o:Gyatso.exe Gyatso/src/main.nim
 if errorlevel 1 goto ERROR
 
 echo.

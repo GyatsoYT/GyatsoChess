@@ -116,6 +116,32 @@ proc removePiece(b: var Board, sq: Square) {.inline.} =
       b.nonPawnHash[p.color.ord] = b.nonPawnHash[p.color.ord] xor pieceKeys[
           p.ord][sq.int]
 
+proc putPieceNoHash(b: var Board, p: Piece, sq: Square) {.inline.} =
+  let sqBit = bit(sq)
+  b.byPiece[p.ord] = b.byPiece[p.ord] or sqBit
+  b.byColor[p.color.ord] = b.byColor[p.color.ord] or sqBit
+  b.occupied = b.occupied or sqBit
+  b.mailbox[sq.int] = p
+
+proc removePieceNoHash(b: var Board, sq: Square) {.inline.} =
+  let p = b.mailbox[sq.int]
+  if p != NoPiece:
+    let sqBit = bit(sq)
+    b.byPiece[p.ord] = b.byPiece[p.ord] and not sqBit
+    b.byColor[p.color.ord] = b.byColor[p.color.ord] and not sqBit
+    b.occupied = b.occupied and not sqBit
+    b.mailbox[sq.int] = NoPiece
+
+proc movePieceNoHash(b: var Board, fromSq, toSq: Square) {.inline.} =
+  let p = b.mailbox[fromSq.int]
+  if p != NoPiece:
+    let combined = bit(fromSq) or bit(toSq)
+    b.byPiece[p.ord] = b.byPiece[p.ord] xor combined
+    b.byColor[p.color.ord] = b.byColor[p.color.ord] xor combined
+    b.occupied = b.occupied xor combined
+    b.mailbox[fromSq.int] = NoPiece
+    b.mailbox[toSq.int] = p
+
 proc movePiece(b: var Board, fromSq, toSq: Square) {.inline.} =
   let p = b.mailbox[fromSq.int]
   if p != NoPiece:
@@ -594,31 +620,31 @@ proc unmakeMove*(b: var Board, m: Move) =
     dec b.fullmove
   dec b.gamePly
 
-  # Reverse piece movements
+  # Reverse piece movements (hashes are restored verbatim from undo)
   if m.isPromotion:
-    b.removePiece(toSq)
-    b.putPiece(makePiece(b.stm, Pawn), fromSq)
+    b.removePieceNoHash(toSq)
+    b.putPieceNoHash(makePiece(b.stm, Pawn), fromSq)
     if undo.captured != NoPiece:
-      b.putPiece(undo.captured, toSq)
+      b.putPieceNoHash(undo.captured, toSq)
 
   elif m.isCastling:
     let rookSq = toSq
     let kingDst = if fromSq.file < rookSq.file: fromSq.withFile(6) else: fromSq.withFile(2)
     let rookDst = if fromSq.file < rookSq.file: fromSq.withFile(5) else: fromSq.withFile(3)
-    b.removePiece(kingDst)
-    b.removePiece(rookDst)
-    b.putPiece(makePiece(b.stm, King), fromSq)
-    b.putPiece(makePiece(b.stm, Rook), rookSq)
+    b.removePieceNoHash(kingDst)
+    b.removePieceNoHash(rookDst)
+    b.putPieceNoHash(makePiece(b.stm, King), fromSq)
+    b.putPieceNoHash(makePiece(b.stm, Rook), rookSq)
 
   elif m.isEnPassant:
-    b.movePiece(toSq, fromSq)
+    b.movePieceNoHash(toSq, fromSq)
     let capSq = toSq + (if b.stm == White: -8 else: 8)
-    b.putPiece(undo.captured, capSq)
+    b.putPieceNoHash(undo.captured, capSq)
 
   else:
-    b.movePiece(toSq, fromSq)
+    b.movePieceNoHash(toSq, fromSq)
     if undo.captured != NoPiece:
-      b.putPiece(undo.captured, toSq)
+      b.putPieceNoHash(undo.captured, toSq)
 
   b.castlingRooks = undo.castlingRooks
   b.epSquare = undo.epSquare

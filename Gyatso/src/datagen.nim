@@ -165,7 +165,8 @@ var gTotalGames     {.global.}: Atomic[int64]
 var gStopFlag       {.global.}: Atomic[bool]
 
 proc workerThread(args: WorkerArgs) {.thread.} =
-  initHistoryData()
+  initThreadLocalHistory()
+  defer: freeThreadLocalHistory()
 
   var book: OpeningBook
   if args.bookPath.len > 0:
@@ -203,9 +204,10 @@ proc workerThread(args: WorkerArgs) {.thread.} =
 const StateFile = "datagen_state.json"
 
 proc saveState(dir: string; totalPos, totalGames: int64; seed: uint64) =
+  let seedNode = if seed <= system.uint64(high(int64)): %int64(seed) else: %($seed)
   let j = %*{"total_positions_written": totalPos,
               "total_games_played":     totalGames,
-              "rng_seed":               seed.int64}
+              "rng_seed":               seedNode}
   writeFile(dir / StateFile, $j)
 
 proc loadState(dir: string): JsonNode =
@@ -255,6 +257,9 @@ when isMainModule:
       of "seed":     seed            = parseBiggestUInt(p.nextVal())
       else: discard
     of cmdArgument: discard
+
+  if numWorkers < 1:
+    numWorkers = 1
 
   if hardNodes > 0 and softNodes > hardNodes:
     softNodes = hardNodes

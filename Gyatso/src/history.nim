@@ -61,6 +61,14 @@ proc initHistoryData*() =
 proc freeHistoryData*() =
   gHistData = nil
 
+proc initThreadLocalHistory*() =
+  gHistData = cast[ptr HistoryData](allocShared0(sizeof(HistoryData)))
+
+proc freeThreadLocalHistory*() =
+  if gHistData != nil and gHistData != gSharedHistData:
+    deallocShared(gHistData)
+  gHistData = nil
+
 proc freeSharedHistory*() =
   if gSharedHistData != nil:
     deallocShared(gSharedHistData)
