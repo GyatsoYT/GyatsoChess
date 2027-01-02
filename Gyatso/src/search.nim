@@ -1,4 +1,4 @@
-import std/[atomics, monotimes, times]
+import std/[atomics, locks, monotimes, times]
 
 import coretypes
 import bitboard
@@ -15,6 +15,14 @@ import see
 import timeman
 
 var nnueState* {.threadvar.}: NNUEState
+
+var gStdoutLock: Lock
+initLock(gStdoutLock)
+
+proc writeStdoutLine*(s: string) {.inline, gcsafe.} =
+  withLock(gStdoutLock):
+    stdout.writeLine(s)
+    stdout.flushFile()
 
 var gNodeAggregator*: proc(): uint64 {.nimcall, gcsafe.} = nil
 
@@ -262,7 +270,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       return ttScore
     elif ttBound == BoundBeta and ttScore >= beta:
       # TT-Hit History Reward
-      if ttMove != NullMove and isQuietMove(b, ttMove):
+      if isTTMoveLegal(b, ttMove) and isQuietMove(b, ttMove):
         let ttBonus = getBonus(depth) div 2
         b.ensureAttackState()  # history is indexed by threatened squares
         updateHistory(b, ttMove, ttBonus)
@@ -502,11 +510,12 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       continue
 
     # Quiet SEE Pruning
+    let seePruneDepth = min(depth, MaxPly - 1)
     if movesSearched > 0 and
        not inCheck and
        isQuiet and
        abs(curAlpha) < MateThreshold and
-       not see(b, m, StaticPruning[depth]):
+       not see(b, m, StaticPruning[seePruneDepth]):
       continue
 
     # Noisy SEE Pruning.
@@ -520,7 +529,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
        not m.isPromotion() and
        picker.stage != StageGoodNoisies and
        abs(curAlpha) < MateThreshold and
-       not see(b, m, SEEPruning[depth]):
+       not see(b, m, SEEPruning[seePruneDepth]):
       continue
 
     # Singular Extension
@@ -797,8 +806,7 @@ proc printInfo*(depth, selDepth, score: int, nodes: uint64,
           " pv"
   for i in 0 ..< info.pvLen[0]:
     line &= " " & moveToAlgebraic(info.pvTable[0][i])
-  echo line
-  stdout.flushFile()
+  writeStdoutLine(line)
 
 proc iterativeDeepening*(b: var Board, info: var SearchInfo): (Move, int) =
   if info.id == 0:
@@ -812,7 +820,8 @@ proc iterativeDeepening*(b: var Board, info: var SearchInfo): (Move, int) =
 
   refreshNNUE(b, nnueState)
 
-  let maxDepth = if info.depthLimit > 0: info.depthLimit else: MaxPly
+  let maxDepth = if info.depthLimit > 0: min(info.depthLimit, MaxPly - 1)
+                 else: MaxPly - 1
 
   var bestMove = NullMove
   var bestScore = -Infinity

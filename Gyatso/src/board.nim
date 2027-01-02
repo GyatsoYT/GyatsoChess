@@ -363,7 +363,7 @@ proc parseFen*(fen: string): Board =
   # 5. Halfmove clock
   if parts.len > 4:
     try:
-      result.halfmove = uint8(parseInt(parts[4]))
+      result.halfmove = uint8(clamp(parseInt(parts[4]), 0, 255))
     except ValueError:
       result.halfmove = 0
   else:
@@ -372,7 +372,7 @@ proc parseFen*(fen: string): Board =
   # 6. Fullmove number
   if parts.len > 5:
     try:
-      result.fullmove = uint16(parseInt(parts[5]))
+      result.fullmove = uint16(clamp(parseInt(parts[5]), 1, system.int(high(uint16))))
     except ValueError:
       result.fullmove = 1
   else:
@@ -564,7 +564,7 @@ proc makeMove*(b: var Board, m: Move) =
   # Update halfmove clock
   if movingPiece == WhitePawn or movingPiece == BlackPawn or captured != NoPiece:
     b.halfmove = 0
-  else:
+  elif b.halfmove < 255:
     inc b.halfmove
 
   # Update STM, gamePly, fullmove

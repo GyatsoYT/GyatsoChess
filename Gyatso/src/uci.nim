@@ -15,25 +15,30 @@ import threatinputs
 
 const moSeqCst = moSequentiallyConsistent
 
+type
+  QueuedCmd = object
+    cmd: string
+    goSeq: int64
+
 proc reply(s: string) {.inline.} =
-  stdout.writeLine(s)
-  stdout.flushFile()
+  writeStdoutLine(s)
 
 var
-  gCmdQueue: Deque[string]
+  gCmdQueue: Deque[QueuedCmd]
   gCmdLock:  Lock
   gCmdCond:  Cond
-  gStopRequested: Atomic[bool]
-  gSearching:     Atomic[bool]
-  gReaderThread:  Thread[void]
+  gSubmittedGoSeq: Atomic[int64]
+  gStoppedUpToSeq: Atomic[int64]
+  gPendingGoCount: Atomic[int]
+  gReaderThread:   Thread[void]
 
-proc pushCommand(cmd: string) =
+proc pushCommand(cmd: string, goSeq: int64 = 0) =
   acquire(gCmdLock)
-  gCmdQueue.addLast(cmd)
+  gCmdQueue.addLast(QueuedCmd(cmd: cmd, goSeq: goSeq))
   signal(gCmdCond)
   release(gCmdLock)
 
-proc popCommand(): string =
+proc popCommand(): QueuedCmd =
   acquire(gCmdLock)
   while gCmdQueue.len == 0:
     wait(gCmdCond, gCmdLock)
@@ -54,68 +59,88 @@ proc inputReader() {.thread.} =
       if cmd.len == 0: continue
 
       if cmd == "stop":
-        gStopRequested.store(true, moSeqCst)
+        gStoppedUpToSeq.store(gSubmittedGoSeq.load(moSeqCst), moSeqCst)
         gThreadPool.stopFlag.store(true, moRelease)
         continue
-      elif cmd == "isready" and gSearching.load(moSeqCst):
+      elif cmd == "isready" and gPendingGoCount.load(moSeqCst) > 0:
         reply "readyok"
         continue
       elif cmd == "quit":
         if not eof:
-          gStopRequested.store(true, moSeqCst)
+          gStoppedUpToSeq.store(gSubmittedGoSeq.load(moSeqCst), moSeqCst)
           gThreadPool.stopFlag.store(true, moRelease)
         pushCommand(cmd)
         break
       elif cmd == "go" or cmd.startsWith("go "):
-        gStopRequested.store(false, moSeqCst)
-        gSearching.store(true, moSeqCst)
+        let goSeq = gSubmittedGoSeq.fetchAdd(1'i64, moSeqCst) + 1'i64
+        discard gPendingGoCount.fetchAdd(1, moSeqCst)
+        pushCommand(cmd, goSeq)
+        continue
 
       pushCommand(cmd)
 
 proc handlePosition(line: string, b: var Board) =
-  var rest = line
-  if rest.startsWith("position "):
-    rest = rest[9..^1]
-
-  if rest.startsWith("startpos"):
+  let tokens = line.splitWhitespace()
+  if tokens.len == 0: return
+  var idx = 0
+  if tokens[0] == "position":
+    inc idx
+  if idx >= tokens.len:
     b = parseFen(StartPos)
-    rest = rest[8..^1]
-  elif rest.startsWith("frc "):
-    rest = rest[4..^1]
-    let movesIdx = rest.find(" moves ")
-    let idxStr = if movesIdx >= 0: rest[0 ..< movesIdx] else: rest
-    try:
-      b = fromFrcIndex(uint32(parseInt(idxStr)))
-    except: b = parseFen(StartPos)
-    rest = if movesIdx >= 0: rest[movesIdx..^1] else: ""
-  elif rest.startsWith("dfrc "):
-    rest = rest[5..^1]
-    let movesIdx = rest.find(" moves ")
-    let idxStr = if movesIdx >= 0: rest[0 ..< movesIdx] else: rest
-    try:
-      b = fromDfrcIndex(uint32(parseInt(idxStr)))
-    except: b = parseFen(StartPos)
-    rest = if movesIdx >= 0: rest[movesIdx..^1] else: ""
-  elif rest.startsWith("fen "):
-    rest = rest[4..^1]
-    let movesIdx = rest.find(" moves ")
-    if movesIdx >= 0:
-      b = parseFen(rest[0 ..< movesIdx])
-      rest = rest[movesIdx..^1]
+    return
+
+  case tokens[idx]
+  of "startpos":
+    b = parseFen(StartPos)
+    inc idx
+  of "frc":
+    inc idx
+    if idx < tokens.len:
+      try:
+        let posIdx = parseInt(tokens[idx])
+        if posIdx >= 0 and posIdx < 960:
+          b = fromFrcIndex(uint32(posIdx))
+        else:
+          b = parseFen(StartPos)
+      except ValueError:
+        b = parseFen(StartPos)
+      inc idx
     else:
-      b = parseFen(rest)
-      rest = ""
+      b = parseFen(StartPos)
+  of "dfrc":
+    inc idx
+    if idx < tokens.len:
+      try:
+        let posIdx = parseInt(tokens[idx])
+        if posIdx >= 0 and posIdx < 960 * 960:
+          b = fromDfrcIndex(uint32(posIdx))
+        else:
+          b = parseFen(StartPos)
+      except ValueError:
+        b = parseFen(StartPos)
+      inc idx
+    else:
+      b = parseFen(StartPos)
+  of "fen":
+    inc idx
+    var fenParts: seq[string] = @[]
+    while idx < tokens.len and tokens[idx] != "moves":
+      fenParts.add(tokens[idx])
+      inc idx
+    b = if fenParts.len > 0: parseFen(fenParts.join(" "))
+        else: parseFen(StartPos)
   else:
     b = parseFen(StartPos)
 
-  let movesTag = " moves "
-  let mIdx = rest.find(movesTag)
-  if mIdx >= 0:
-    let movePart = rest[mIdx + movesTag.len .. ^1].strip()
-    for tok in movePart.split(' '):
+  if idx < tokens.len and tokens[idx] == "moves":
+    inc idx
+    while idx < tokens.len:
+      let tok = tokens[idx]
+      inc idx
       if tok.len < 4: continue
-      let fromSq = parseSquare(tok[0..1])
-      var toSq   = parseSquare(tok[2..3])
+      let fromSq = parseSquare(tok[0..1].toLowerAscii())
+      let toSq   = parseSquare(tok[2..3].toLowerAscii())
+      if fromSq == NoSquare or toSq == NoSquare: continue
       var ml: MoveList
       generateMoves(b, ml)
 
@@ -130,8 +155,8 @@ proc handlePosition(line: string, b: var Board) =
         let m = ml.moves[i]
         let matchTo = if castlingRookSq != NoSquare and m.isCastling(): castlingRookSq else: toSq
         if m.fromSq == fromSq and m.toSq == matchTo:
-          if m.isPromotion() and tok.len == 5:
-            let promoCh = tok[4]
+          if m.isPromotion() and tok.len >= 5:
+            let promoCh = tok[4].toLowerAscii()
             let pt = m.promoType
             let matches = (case promoCh:
               of 'q': pt == PromoQueen
@@ -143,13 +168,20 @@ proc handlePosition(line: string, b: var Board) =
           b.makeMove(m)
           break
 
-proc handleGo(line: string, b: Board) =
-  let tokens = line.split()
+proc parseIntSafe(s: string, fallback: int = 0): int {.inline.} =
+  try: parseInt(s)
+  except ValueError: fallback
+
+proc handleGo(line: string, b: Board, goSeq: int64) =
+  let tokens = line.splitWhitespace()
   var
     depth = 0
     movetime = 0
+    hasMovetime = false
     wtime = 0
     btime = 0
+    hasWtime = false
+    hasBtime = false
     winc = 0
     binc = 0
     movestogo = 0
@@ -163,25 +195,31 @@ proc handleGo(line: string, b: Board) =
     case tokens[i]:
     of "depth":
       inc i
-      if i < tokens.len: depth = parseInt(tokens[i])
+      if i < tokens.len: depth = parseIntSafe(tokens[i])
     of "movetime":
       inc i
-      if i < tokens.len: movetime = parseInt(tokens[i])
+      if i < tokens.len:
+        movetime = parseIntSafe(tokens[i])
+        hasMovetime = true
     of "wtime":
       inc i
-      if i < tokens.len: wtime = parseInt(tokens[i])
+      if i < tokens.len:
+        wtime = parseIntSafe(tokens[i])
+        hasWtime = true
     of "btime":
       inc i
-      if i < tokens.len: btime = parseInt(tokens[i])
+      if i < tokens.len:
+        btime = parseIntSafe(tokens[i])
+        hasBtime = true
     of "winc":
       inc i
-      if i < tokens.len: winc = parseInt(tokens[i])
+      if i < tokens.len: winc = parseIntSafe(tokens[i])
     of "binc":
       inc i
-      if i < tokens.len: binc = parseInt(tokens[i])
+      if i < tokens.len: binc = parseIntSafe(tokens[i])
     of "movestogo":
       inc i
-      if i < tokens.len: movestogo = parseInt(tokens[i])
+      if i < tokens.len: movestogo = parseIntSafe(tokens[i])
     of "infinite":
       infinite = true
     of "nodes":
@@ -203,6 +241,8 @@ proc handleGo(line: string, b: Board) =
       discard
     inc i
 
+  if depth < 0: depth = 0
+
   if nodes > 0 and sn == 0:
     sn = nodes
   if sn > 0 and hn == 0:
@@ -214,17 +254,18 @@ proc handleGo(line: string, b: Board) =
   var hardMs: int64
   var hasTm = false
   var tm: TimeManager
-  if infinite or ((depth > 0 or sn > 0 or hn > 0) and movetime == 0 and wtime == 0 and btime == 0):
+  if infinite or ((depth > 0 or sn > 0 or hn > 0) and not hasMovetime and not hasWtime and not hasBtime):
     softMs = int64(high(int32))
     hardMs = int64(high(int32))
-  elif movetime > 0:
+  elif hasMovetime:
     softMs = int64(high(int32))
-    hardMs = int64(movetime)
+    hardMs = int64(max(1, movetime))
   else:
+    let hasMyTime = if b.stm == White: hasWtime else: hasBtime
     let myTime = if b.stm == White: wtime else: btime
     let myInc  = if b.stm == White: winc  else: binc
-    if myTime > 0:
-      tm = initTimeManager(myTime, myInc, movestogo, gMoveOverhead)
+    if hasMyTime:
+      tm = initTimeManager(max(0, myTime), max(0, myInc), max(0, movestogo), gMoveOverhead)
       hasTm = true
       softMs = tm.optTime
       hardMs = tm.maxTime
@@ -236,7 +277,7 @@ proc handleGo(line: string, b: Board) =
 
   dispatchHelpers(b, startTime, softMs, hardMs, depth, hn, sn)
 
-  if gStopRequested.load(moSeqCst):
+  if gStoppedUpToSeq.load(moSeqCst) >= goSeq:
     gThreadPool.stopFlag.store(true, moRelease)
 
   var t0 = gThreadPool.threads[0]
@@ -256,28 +297,39 @@ proc handleGo(line: string, b: Board) =
   t0.info.stopFlag     = addr gThreadPool.stopFlag
   t0.info.depthCompleted = 0
   t0.info.score        = 0
+  t0.info.completedMove = NullMove
+  t0.info.completedPVLen = 0
   zeroMem(addr t0.stack, sizeof(SearchStack))
 
-  discard iterativeDeepening(t0.board, t0.info)
+  let (fallbackMove, fallbackScore) = iterativeDeepening(t0.board, t0.info)
 
   # Block until all helpers stop.
   waitHelpers()
 
   let winner  = selectBestThread()
   let winTd   = gThreadPool.threads[winner]
-  let bestMove = winTd.info.completedMove
+  var bestMove = winTd.info.completedMove
+  var printDepth = winTd.info.depthCompleted
+  var printScore = winTd.info.score
+  var printPvLen = winTd.info.completedPVLen
+  if printDepth == 0 or bestMove == NullMove:
+    bestMove = fallbackMove
+    printScore = fallbackScore
+    printDepth = 0
+    printPvLen = 0
   let mv = if bestMove == NullMove: "0000" else: moveToAlgebraic(bestMove)
 
-  # Always print a final info line from the winner so the last PV matches bestmove.
-  let elapsed  = (getMonoTime() - startTime).inMilliseconds
-  let allNodes = totalNodes()
-  var finalInfo = winTd.info
-  finalInfo.silent = false
-  finalInfo.pvLen[0] = winTd.info.completedPVLen
-  for i in 0 ..< winTd.info.completedPVLen:
-    finalInfo.pvTable[0][i] = winTd.info.completedPV[i]
-  printInfo(winTd.info.depthCompleted, winTd.info.selDepth,
-            winTd.info.score, allNodes, elapsed, finalInfo)
+  # Print a final info line from the winner when a valid completed PV exists.
+  if printDepth > 0 and printPvLen > 0:
+    let elapsed  = (getMonoTime() - startTime).inMilliseconds
+    let allNodes = totalNodes()
+    var finalInfo = winTd.info
+    finalInfo.silent = false
+    finalInfo.pvLen[0] = printPvLen
+    for i in 0 ..< printPvLen:
+      finalInfo.pvTable[0][i] = winTd.info.completedPV[i]
+    printInfo(printDepth, winTd.info.selDepth,
+              printScore, allNodes, elapsed, finalInfo)
 
   reply "bestmove " & mv
 
@@ -324,20 +376,22 @@ proc stopSearch() =
 proc runUciLoop*() =
   var currentBoard = parseFen(StartPos)
 
-  gCmdQueue = initDeque[string]()
+  gCmdQueue = initDeque[QueuedCmd]()
   initLock(gCmdLock)
   initCond(gCmdCond)
-  gStopRequested.store(false, moSeqCst)
-  gSearching.store(false, moSeqCst)
+  gSubmittedGoSeq.store(0'i64, moSeqCst)
+  gStoppedUpToSeq.store(0'i64, moSeqCst)
+  gPendingGoCount.store(0, moSeqCst)
   createThread(gReaderThread, inputReader)
 
   while true:
-    let line = popCommand()
+    let item = popCommand()
+    let line = item.cmd
 
     case line:
     of "quit":
       stopSearch()
-      destroyThreadPool()
+      destroyThreadPool(deinitSync = true)
       freeSharedHistory()
       freeTT()
       break
@@ -366,31 +420,35 @@ proc runUciLoop*() =
 
     else:
       if line.startsWith("setoption "):
-        let parts = line.split()
+        let parts = line.splitWhitespace()
         var nameIdx  = -1
         var valueIdx = -1
         for idx in 0 ..< parts.len:
-          if parts[idx] == "name"  and idx + 1 < parts.len: nameIdx  = idx + 1
-          if parts[idx] == "value" and idx + 1 < parts.len: valueIdx = idx + 1
-        if nameIdx >= 0 and valueIdx >= 0:
+          let low = parts[idx].toLowerAscii()
+          if low == "name"  and nameIdx < 0  and idx + 1 < parts.len: nameIdx  = idx + 1
+          if low == "value" and nameIdx >= 0 and idx + 1 < parts.len: valueIdx = idx + 1
+        if nameIdx >= 0 and valueIdx > nameIdx:
           let optName = parts[nameIdx ..< (valueIdx - 1)].join(" ").toLowerAscii()
           case optName:
           of "hash":
             try:
-              let mb = parseInt(parts[valueIdx])
+              let mb = clamp(parseInt(parts[valueIdx]), 1, 65536)
+              stopSearch()
+              waitHelpers()
               initTT(mb)
               reply "info string Hash set to " & $mb & " MB (huge pages: " & (if hugePagesActive: "active" else: "inactive") & ")"
             except ValueError: discard
           of "threads":
             try:
-              let n = parseInt(parts[valueIdx])
-              if n >= 1 and n <= MaxSearchThreads:
-                initThreadPool(n)
+              let n = clamp(parseInt(parts[valueIdx]), 1, MaxSearchThreads)
+              stopSearch()
+              waitHelpers()
+              initThreadPool(n)
             except ValueError: discard
           of "uci_chess960":
             gChess960 = parts[valueIdx].toLowerAscii() == "true"
           of "move overhead", "moveoverhead":
-            try: gMoveOverhead = parseInt(parts[valueIdx])
+            try: gMoveOverhead = clamp(parseInt(parts[valueIdx]), 0, 5000)
             except ValueError: discard
           else: discard
 
@@ -399,9 +457,9 @@ proc runUciLoop*() =
 
       elif line == "go" or line.startsWith("go "):
         try:
-          handleGo(line, currentBoard)
+          handleGo(line, currentBoard, item.goSeq)
         finally:
-          gSearching.store(false, moSeqCst)
+          discard gPendingGoCount.fetchSub(1, moSeqCst)
 
       elif line.startsWith("perft "):
         handlePerft(line[6..^1], currentBoard)
@@ -434,3 +492,7 @@ proc runUciLoop*() =
       elif line.startsWith("genfens"):
         stopSearch()
         runGenfens(line)
+
+  joinThread(gReaderThread)
+  deinitCond(gCmdCond)
+  deinitLock(gCmdLock)

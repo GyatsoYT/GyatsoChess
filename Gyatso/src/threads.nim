@@ -24,6 +24,7 @@ type
     helpersRunning*:   int
     threadsAlive*:     bool
     searchGeneration*: int
+    syncInitialized*:  bool
 
 var gThreadPool*: ThreadPool
 
@@ -57,27 +58,32 @@ proc threadEntry(td: ptr ThreadData) {.thread.} =
       signal(gThreadPool.doneCond)
     release(gThreadPool.poolLock)
 
-proc destroyThreadPool*() =
-  if gThreadPool.threadCount == 0: return
+proc destroyThreadPool*(deinitSync: bool = false) =
+  if gThreadPool.threadCount > 0:
+    # Signal helpers to exit.
+    acquire(gThreadPool.poolLock)
+    gThreadPool.threadsAlive = false
+    broadcast(gThreadPool.startCond)
+    release(gThreadPool.poolLock)
 
-  # Signal helpers to exit.
-  acquire(gThreadPool.poolLock)
-  gThreadPool.threadsAlive = false
-  broadcast(gThreadPool.startCond)
-  release(gThreadPool.poolLock)
+    # Join all helper threads
+    for i in 1 ..< gThreadPool.threadCount:
+      if gThreadPool.threads[i] != nil:
+        joinThread(gThreadPool.threads[i].nativeThread)
+        deallocShared(gThreadPool.threads[i])
+        gThreadPool.threads[i] = nil
 
-  # Join all helper threads
-  for i in 1 ..< gThreadPool.threadCount:
-    if gThreadPool.threads[i] != nil:
-      joinThread(gThreadPool.threads[i].nativeThread)
-      deallocShared(gThreadPool.threads[i])
-      gThreadPool.threads[i] = nil
+    if gThreadPool.threads[0] != nil:
+      deallocShared(gThreadPool.threads[0])
+      gThreadPool.threads[0] = nil
 
-  if gThreadPool.threads[0] != nil:
-    deallocShared(gThreadPool.threads[0])
-    gThreadPool.threads[0] = nil
+    gThreadPool.threadCount = 0
 
-  gThreadPool.threadCount = 0
+  if deinitSync and gThreadPool.syncInitialized:
+    deinitCond(gThreadPool.startCond)
+    deinitCond(gThreadPool.doneCond)
+    deinitLock(gThreadPool.poolLock)
+    gThreadPool.syncInitialized = false
 
 proc initThreadPool*(requestedCount: int) =
 
@@ -85,9 +91,11 @@ proc initThreadPool*(requestedCount: int) =
 
   let count = max(1, min(requestedCount, MaxSearchThreads))
 
-  initLock(gThreadPool.poolLock)
-  initCond(gThreadPool.startCond)
-  initCond(gThreadPool.doneCond)
+  if not gThreadPool.syncInitialized:
+    initLock(gThreadPool.poolLock)
+    initCond(gThreadPool.startCond)
+    initCond(gThreadPool.doneCond)
+    gThreadPool.syncInitialized = true
 
   gThreadPool.threadsAlive     = true
   gThreadPool.searchGeneration = 0
@@ -133,6 +141,8 @@ proc dispatchHelpers*(rootBoard: Board,
     td.info.stopFlag     = addr gThreadPool.stopFlag
     td.info.depthCompleted = 0
     td.info.score        = 0
+    td.info.completedMove = NullMove
+    td.info.completedPVLen = 0
     td.info.hasTimeManager = false
     zeroMem(addr td.stack, sizeof(SearchStack))
 
@@ -153,7 +163,9 @@ proc waitHelpers*() =
 proc selectBestThread*(): int =
   if gThreadPool.threadCount == 1: return 0
 
-  var votes:      array[4096, int64]
+  var uniqueMoves: array[MaxSearchThreads, Move]
+  var uniqueVotes: array[MaxSearchThreads, int64]
+  var uniqueCount = 0
   var minScore:   int   = high(int)
   var firstValid: int   = -1
 
@@ -166,18 +178,27 @@ proc selectBestThread*(): int =
   if firstValid == -1: return 0
 
   var bestThread = firstValid
+  var bestVotes: int64 = 0
   for i in 0 ..< gThreadPool.threadCount:
     let td = gThreadPool.threads[i]
     if td.info.depthCompleted == 0 or td.info.completedMove == NullMove: continue
 
-    let mv      = td.info.completedMove
-    let moveIdx = (mv.fromSq.int * 64 + mv.toSq.int) and 4095
-    let weight  = int64(td.info.score - minScore + 50) * int64(td.info.depthCompleted)
-    votes[moveIdx] += weight
+    let mv = td.info.completedMove
+    let weight = int64(td.info.score - minScore + 50) * int64(td.info.depthCompleted)
+    var slot = -1
+    for j in 0 ..< uniqueCount:
+      if uniqueMoves[j] == mv:
+        slot = j
+        break
+    if slot < 0:
+      slot = uniqueCount
+      uniqueMoves[slot] = mv
+      uniqueVotes[slot] = 0
+      inc uniqueCount
+    uniqueVotes[slot] += weight
 
-    let bestMv  = gThreadPool.threads[bestThread].info.completedMove
-    let bestIdx = (bestMv.fromSq.int * 64 + bestMv.toSq.int) and 4095
-    if votes[moveIdx] > votes[bestIdx]:
+    if uniqueVotes[slot] > bestVotes:
+      bestVotes = uniqueVotes[slot]
       bestThread = i
 
   return bestThread

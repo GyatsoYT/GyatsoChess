@@ -1,4 +1,5 @@
 import coretypes
+import attacks
 import board
 import bitboard
 import history
@@ -104,8 +105,8 @@ type MovePicker* = object
   noisyMoves:      MoveList
   noisyScores:     array[256, int32]
   noisyCur:        int
-  badMoves:        array[64, Move]
-  badScores:       array[64, int32]
+  badMoves:        array[256, Move]
+  badScores:       array[256, int32]
   badCount:        int
   badCur:          int
   quietMoves:      MoveList
@@ -116,15 +117,90 @@ type MovePicker* = object
   inCheck*:        bool
   seeThreshold*:   int
 
-func isTTMoveLegal(b: Board, m: Move): bool {.inline.} =
+proc isTTMoveLegal*(b: var Board, m: Move): bool {.inline.} =
   if m == NullMove: return false
-  let moving = b.mailbox[m.fromSq.int]
+  let fromSq = m.fromSq
+  let toSq = m.toSq
+  let moving = b.mailbox[fromSq.int]
   if moving == NoPiece: return false
-  if moving.color != b.stm: return false
-  if m.isCastling: return true   # king->rook encoding: toSq is own rook, always legal to probe
-  let dest = b.mailbox[m.toSq.int]
-  if dest != NoPiece and dest.color == b.stm: return false
-  if m.isEnPassant and b.epSquare != m.toSq: return false
+  let us = b.stm
+  if moving.color != us: return false
+  let them = us.opposite()
+  let pt = moving.pieceType
+
+  if m.isCastling:
+    if pt != King or not b.checkers.isEmpty(): return false
+    let isValidRook =
+      if us == White: toSq == b.castlingRooks.wk or toSq == b.castlingRooks.wq
+      else:           toSq == b.castlingRooks.bk or toSq == b.castlingRooks.bq
+    if not isValidRook or toSq == NoSquare: return false
+    if b.mailbox[toSq.int] != makePiece(us, Rook): return false
+    let kingDst = fromSq.withFile(if fromSq.file < toSq.file: 6 else: 2)
+    let rookDst = fromSq.withFile(if fromSq.file < toSq.file: 5 else: 3)
+    let toKingDst = rayBetween(fromSq, kingDst)
+    let toRook = rayBetween(fromSq, toSq)
+    let clearOcc = b.occupied and not fromSq.bit and not toSq.bit
+    let clearMask = toKingDst or toRook or kingDst.bit or rookDst.bit
+    if not (clearOcc and clearMask).isEmpty(): return false
+    b.ensureAttackState()
+    if not (b.threats and (toKingDst or kingDst.bit)).isEmpty(): return false
+    return not b.pinHV.hasSq(toSq)
+
+  let dest = b.mailbox[toSq.int]
+  if dest != NoPiece and dest.color == us: return false
+  let kingSq = b.kingSquare(us)
+
+  if m.isEnPassant:
+    if pt != Pawn or toSq != b.epSquare or dest != NoPiece: return false
+    if not getPawnAttacks(fromSq, us).hasSq(toSq): return false
+    let capSq = toSq + (if us == White: -8 else: 8)
+    if b.mailbox[capSq.int] != makePiece(them, Pawn): return false
+    let occAfter = (b.occupied and not fromSq.bit and not capSq.bit) or toSq.bit
+    return (b.attackersTo(kingSq, occAfter, them) and not capSq.bit).isEmpty()
+
+  let promoRank = if us == White: 7 else: 0
+  if m.isPromotion:
+    if pt != Pawn or toSq.rank != promoRank: return false
+  elif pt == Pawn and toSq.rank == promoRank:
+    return false
+
+  case pt
+  of Pawn:
+    let dir = if us == White: 8 else: -8
+    let startRank = if us == White: 1 else: 6
+    if toSq.int == fromSq.int + dir:
+      if dest != NoPiece: return false
+    elif toSq.int == fromSq.int + 2 * dir:
+      if fromSq.rank != startRank or dest != NoPiece or b.mailbox[fromSq.int + dir] != NoPiece:
+        return false
+    elif getPawnAttacks(fromSq, us).hasSq(toSq):
+      if dest == NoPiece: return false
+    else:
+      return false
+  of Knight:
+    if not getKnightAttacks(fromSq).hasSq(toSq): return false
+  of Bishop:
+    if not getBishopAttacks(fromSq, b.occupied).hasSq(toSq): return false
+  of Rook:
+    if not getRookAttacks(fromSq, b.occupied).hasSq(toSq): return false
+  of Queen:
+    if not getQueenAttacks(fromSq, b.occupied).hasSq(toSq): return false
+  of King:
+    if not getKingAttacks(fromSq).hasSq(toSq): return false
+    b.ensureAttackState()
+    return not b.threats.hasSq(toSq)
+  of NoPieceType:
+    return false
+
+  if b.checkers.moreThanOne(): return false
+  if not b.checkers.isEmpty():
+    let checker = b.checkers.lsb()
+    if not (b.checkers or rayBetween(kingSq, checker)).hasSq(toSq): return false
+
+  b.ensureAttackState()
+  if (b.pinHV or b.pinD12).hasSq(fromSq):
+    if not (rayBetween(kingSq, fromSq) or rayPast(kingSq, fromSq)).hasSq(toSq):
+      return false
   true
 
 proc scoreNoisy(b: Board, m: Move): int32 {.inline.} =
@@ -254,15 +330,10 @@ proc next*(picker: var MovePicker): Move {.inline.} =
         if see(b[], m, picker.seeThreshold):
           return m
         else:
-          if picker.badCount < 64:
+          if picker.badCount < picker.badMoves.len:
             picker.badMoves[picker.badCount]  = m
             picker.badScores[picker.badCount] = picker.noisyScores[picker.noisyCur - 1]
             inc picker.badCount
-
-      if picker.isQSearch and picker.skipQuietsMark:
-        picker.stage = StageDone
-      else:
-        picker.stage = StageGenQuiets
 
       if picker.isQSearch and picker.skipQuietsMark:
         picker.stage = StageDone
