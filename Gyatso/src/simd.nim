@@ -277,7 +277,10 @@ when defined(neon) or defined(arm64) or defined(aarch64):
   func neonShiftLeftS16(a: MLInt16x8, shift: int32): MLInt16x8 {.importc: "vshlq_n_s16".}
   func neonDoublingMulHighS16(a, b: MLInt16x8): MLInt16x8 {.importc: "vqdmulhq_s16".}
   func neonNarrowUnsignedS16(a: MLInt16x8): MLUint8x8 {.importc: "vqmovun_s16".}
-  func neonNarrowUnsignedHighS16(lo: MLUint8x8, a: MLInt16x8): MLUint8x16 {.importc: "vqmovun_high_s16".}
+  when defined(arm64) or defined(aarch64):
+    func neonNarrowUnsignedHighS16(lo: MLUint8x8, a: MLInt16x8): MLUint8x16 {.importc: "vqmovun_high_s16".}
+    func neonMoveNarrowHighU32(lo: MLUint16x4, a: MLUint32x4): MLUint16x8 {.importc: "vmovn_high_u32".}
+    func neonAddAcrossU16(v: MLUint16x8): uint16 {.importc: "vaddvq_u16".}
   func neonStoreU8x16(p: ptr uint8, v: MLUint8x16) {.importc: "vst1q_u8".}
   func neonAsU32(v: MLUint8x16): MLUint32x4 {.importc: "vreinterpretq_u32_u8".}
   func neonTestU32(a, b: MLUint32x4): MLUint32x4 {.importc: "vtstq_u32".}
@@ -292,9 +295,7 @@ when defined(neon) or defined(arm64) or defined(aarch64):
   func neonAddS32(a, b: MLInt32x4): MLInt32x4 {.importc: "vaddq_s32".}
   func neonStoreS32x4(p: ptr int32, v: MLInt32x4) {.importc: "vst1q_s32".}
   func neonMoveNarrowU32(a: MLUint32x4): MLUint16x4 {.importc: "vmovn_u32".}
-  func neonMoveNarrowHighU32(lo: MLUint16x4, a: MLUint32x4): MLUint16x8 {.importc: "vmovn_high_u32".}
   func neonAndU16(a, b: MLUint16x8): MLUint16x8 {.importc: "vandq_u16".}
-  func neonAddAcrossU16(v: MLUint16x8): uint16 {.importc: "vaddvq_u16".}
   when defined(neonDotProd):
     func neonDupU32(v: uint32): MLUint32x4 {.importc: "vdupq_n_u32".}
     func neonReinterpretS8(v: MLUint32x4): MLInt8x16 {.importc: "vreinterpretq_s8_u32".}
@@ -773,7 +774,7 @@ proc gyatsoPairwise*(rawStm, rawNstm, rawStmThreat, rawNstmThreat: ptr int16,
         let b = clamp(int(acc[PAIR_COUNT + i] +% threat[PAIR_COUNT + i]), 0, 255)
         outputs[outBase + i] = uint8((a * b) shr 9)
 
-when defined(neon) or defined(arm64) or defined(aarch64):
+when defined(arm64) or defined(aarch64):
   const NeonGroupBits: array[8, uint16] = [1'u16, 2, 4, 8, 16, 32, 64, 128]
 
   proc gyatsoPairwiseNnz*(rawStm, rawNstm, rawStmThreat, rawNstmThreat: ptr int16,

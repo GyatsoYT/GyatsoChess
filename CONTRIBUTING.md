@@ -28,7 +28,7 @@ Thank you for your interest in contributing to **Gyatso Chess**! Whether you wan
 ## Getting Started
 
 1. **Prerequisites:**
-   - [Nim Compiler](https://nim-lang.org/install.html) (1.6+)
+   - [Nim Compiler](https://nim-lang.org/install.html) (2.0+; older Nim 1.6.x hits symbol-shadowing and `unsafeAddr` errors in `bitboard.nim`, `nnue.nim`, and `history.nim`)
    - Clang C compiler & LLD linker
    - Git & Python 3
 

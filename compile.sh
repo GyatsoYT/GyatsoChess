@@ -120,7 +120,7 @@ EOF
 
     echo
     echo "[Stage 5] Final Optimized Build..."
-    nim c --cc:clang -d:release -d:danger -d:simd $AVX_FLAGS --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto -fno-plt" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native --passC:"-fprofile-use -fprofile-correction" --passL:-fprofile-use -o:Gyatso.out Gyatso/src/main.nim
+    nim c --cc:clang -d:release -d:danger -d:simd $AVX_FLAGS --mm:arc --define:useMalloc --styleCheck:hint --panics:on --opt:speed --passC:"-O3 -ffast-math -fstrict-aliasing -funroll-loops -fomit-frame-pointer -flto -fno-plt" --passL:"-O3 -flto -fuse-ld=lld" --passC:-march=native --passC:"-fprofile-use=default.profdata" --passL:-fprofile-use=default.profdata -o:Gyatso.out Gyatso/src/main.nim
     if [ $? -ne 0 ]; then
         echo "Final build failed!"
         exit 1

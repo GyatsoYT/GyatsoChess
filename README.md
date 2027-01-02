@@ -43,7 +43,7 @@ Gyatso is a high-performance chess engine compatible with the Universal Chess In
 - **Iterative Deepening** with **Principal Variation Search (PVS)**
 - **Aspiration Windows** — adaptive window widening on fail-low/fail-high
 - **Quiescence Search** — captures-only search to resolve tactical noise
-- **Transposition Table** — 3-entry clustered design with Zobrist hashing, generation aging, TT prefetching, and **TT-Hit History Bonus**
+- **Transposition Table** — 4-entry clustered design with Zobrist hashing, generation aging, TT prefetching, and **TT-Hit History Bonus**
 
 #### Pruning & Reductions
 - **Null Move Pruning (NMP)** — adaptive reduction `R = 2 + depth/4`, with verification at high depths
@@ -101,15 +101,15 @@ History tables use **gravity-based aging** and are scaled per-move with bonus/ma
 
 Gyatso uses a custom-trained **NNUE** (Efficiently Updatable Neural Network) for evaluation:
 
-- **Architecture:** `768 → 1024HM` (Horizontally Mirrored)
-  - Input: 768 features (piece × color × square)
-  - Hidden Layer: 1024 neurons, one accumulator per side (white / black)
-  - Output: single scalar centipawn score, refined by Pawn and Non-Pawn Correction History
-- **Activation:** SCReLU (Squared Clipped ReLU — `clamp(x, 0, QA)² × weight`)
-- **Incremental Updates:** accumulator is updated incrementally on each move with full support for standard, FRC, and DFRC castling
-- **Lazy Refresh:** full accumulator recompute only when the king crosses the horizontal mirror boundary (file 3↔4 threshold)
+- **Architecture:** `16IB × 768 (TI) → 512 → 16 → 32 → 1` (16 input buckets with threat inputs, pairwise activation)
+  - Input: 16 king-bucketed 768-feature planes plus 60,144 threat inputs
+  - Hidden Layer: 512 neurons per perspective (white / black) with pairwise activation into `16 → 32 → 1` multilayer head
+  - Output: single scalar centipawn score, refined by material scaling plus Pawn and Non-Pawn Correction History
+- **Activation:** Pairwise clipped multiplication on L1; SCReLU on the L2 head
+- **Incremental Updates:** accumulator and threat inputs are updated incrementally on each move with full support for standard, FRC, and DFRC castling
+- **Lazy Refresh:** Finny-table cached refresh when the king changes input bucket or crosses the horizontal mirror boundary (file 3↔4 threshold)
 - **SIMD Acceleration:** AVX2, AVX-512, and NEON code paths for vectorized accumulator math
-- **Embedded Network:** the `.bin` file (`GyatsoNet1024.bin`) is compiled directly into the binary — no external files needed at runtime
+- **Embedded Network:** the `.bin` and `.perm` files (`GyatsoNet512TI_16IBx16x32.bin`) are compiled directly into the binary — no external files needed at runtime
 - **Training:** network trained with [Bullet](https://github.com/jw1912/bullet)
 
 ### Performance & Time Management
@@ -117,7 +117,7 @@ Gyatso uses a custom-trained **NNUE** (Efficiently Updatable Neural Network) for
 - **Dynamic Time Management** — dedicated time manager (`timeman.nim`) calculating optimal soft and hard time limits based on remaining clock, increment, moves-to-go, and configurable `Move Overhead`
 - **Node & Stability Scaling** — dynamic time allocation scaling based on root move node percentage (`bmFrac`) and exponential best-move stability scaling across iterations
 - **Magic Bitboards** — fast sliding piece attack generation (bishops, rooks, queens)
-- **Lazy SMP (Multi-threading)** — parallel search across all available CPU cores with per-thread history, randomized LMR jitter to avoid search collapse, and vote-based best-thread selection
+- **Lazy SMP (Multi-threading)** — parallel search across available CPU cores with shared history tables, randomized LMR jitter to avoid search collapse, and vote-based best-thread selection
 - **Profile-Guided Optimization (PGO)** — 5-stage build pipeline (instrument → perft workload → bench → timed search → merge → optimized build) for maximum CPU-specific performance
 - **SIMD** — vectorized NNUE operations (AVX2/AVX-512/NEON selectable at compile time)
 - **TT Prefetch** — cache-line prefetch of TT entries before recursive calls
@@ -235,7 +235,7 @@ The following features are planned or under consideration for future versions:
 
 - [ ] **Syzygy Tablebases** — perfect play in known endgame positions
 - [ ] **Multi-PV** — display multiple principal variations during analysis
-- [ ] **ProbCut** — probabilistic forward pruning for high-depth nodes
+- [x] **ProbCut** — probabilistic forward pruning for high-depth nodes
 - [ ] **History Pruning & Capture History** — advanced move ordering and selective pruning
 - [ ] **HCE restoration** — optional fallback for very constrained environments
 
