@@ -1,3 +1,4 @@
+import std/atomics
 import coretypes
 import hugepage
 export hugepage.hugePagesActive
@@ -31,7 +32,7 @@ var
   ttTable*:      ptr UncheckedArray[TTCluster] = nil
   ttRawAlloc:    pointer = nil
   ttClusters*:   uint64 = 0
-  ttGeneration*: uint8  = 0
+  ttGeneration*: Atomic[uint8]
   ttBytes:       int  = 0
   ttFromOs:      bool = false
 
@@ -65,7 +66,7 @@ proc prefetchTT*(key: uint64) {.inline.} =
     prefetch(addr ttTable[ttIndex(key)], 0, 3)
 
 proc newTTGeneration*() {.inline.} =
-  inc ttGeneration
+  discard ttGeneration.fetchAdd(1'u8, moRelaxed)
 
 const GenMask* = 0x1F'u8
 
@@ -191,6 +192,7 @@ proc storeTT*(key: uint64, move: Move, score: int16, depth: int8,
   elif score < -MateThreshold:
     storedScore = score - int16(ply)
 
+  let currentGen = ttGeneration.load(moRelaxed)
   var target   = 0
   var minScore = high(int)
   var matched  = false
@@ -207,7 +209,7 @@ proc storeTT*(key: uint64, move: Move, score: int16, depth: int8,
     let ed = system.int(cast[int8](uint8((entryData shr 32) and 0xFF'u64)))
     let eg = uint8((entryData shr 42) and 0x1F'u64)
 
-    let relativeAge  = int((32'u16 + uint16(ttGeneration) - uint16(eg)) and 31'u16)
+    let relativeAge  = int((32'u16 + uint16(currentGen) - uint16(eg)) and 31'u16)
     let replaceScore = ed - relativeAge * TtAgeWeight
 
     if replaceScore < minScore:
@@ -218,7 +220,7 @@ proc storeTT*(key: uint64, move: Move, score: int16, depth: int8,
     let oldData  = cluster.entries[target].data
     let oldDepth = system.int(cast[int8](uint8((oldData shr 32) and 0xFF'u64)))
     let oldGen   = uint8((oldData shr 42) and 0x1F'u64)
-    let isStale  = oldGen != (ttGeneration and GenMask)
+    let isStale  = oldGen != (currentGen and GenMask)
     let newDepth = system.int(depth) + (if ttPv: 2 else: 0)
     let overwrite = (bound == BoundExact and depth > 0) or
                     isStale or
@@ -230,6 +232,6 @@ proc storeTT*(key: uint64, move: Move, score: int16, depth: int8,
   else:
     move
 
-  let dataVal = packData(finalMove, storedScore, depth, bound, ttGeneration, eval, ttPv)
+  let dataVal = packData(finalMove, storedScore, depth, bound, currentGen, eval, ttPv)
   cluster.entries[target].data = dataVal
   cluster.entries[target].key  = key xor dataVal

@@ -91,9 +91,8 @@ proc writeMoveEval*(vb: var ViriBuffer; m: Move; evalWhiteRel: int) =
   of EnPassant:
     vType = 1
   of Castling:
+    # Viriformat encodes castling as king-takes-rook (toSq is the rook's square).
     vType = 2
-    let rookSq = toSq
-    toSq = if fromSq.file < rookSq.file: fromSq.withFile(5) else: fromSq.withFile(3)
   of Promotion:
     vType = 3
     vPromo = case m.promoType()

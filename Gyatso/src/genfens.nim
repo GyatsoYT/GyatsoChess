@@ -206,10 +206,11 @@ proc runGenfens*(cmd: string) =
   while generated < opts.n:
     var b: Board
     if opts.usingBook:
+      let bookLen = system.uint64(book.len)
       let bookIdx = if opts.customMoves == 0:
-                      (system.int(bookOffset) + generated) mod book.len
+                      system.int((system.uint64(bookOffset) + system.uint64(generated)) mod bookLen)
                     else:
-                      (system.int(bookOffset) + rng.randInt(book.len)) mod book.len
+                      system.int((system.uint64(bookOffset) + system.uint64(rng.randInt(book.len))) mod bookLen)
       try:
         b = parseFen(book[bookIdx])
       except:
